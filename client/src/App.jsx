@@ -8,6 +8,7 @@ import ChatInterface from './components/ChatInterface';
 import AuthForms from './components/auth/AuthForms.jsx';
 import WorkflowView from './components/workflow/WorkflowView.jsx';
 import AdminDashboard from './components/admin/AdminDashboard.jsx';
+import ErrorBoundary from './components/ErrorBoundary.jsx';
 import api from './services/api.js';
 
 /* ─── Dynamic HTML lang attribute ──────────────────────────────────── */
@@ -186,11 +187,13 @@ const NotificationsPanel = ({ onBack }) => {
 /* ─── Root App ─────────────────────────────────────────────────────── */
 function App() {
   return (
-    <I18nProvider>
-      <AuthProvider>
-        <AppContent />
-      </AuthProvider>
-    </I18nProvider>
+    <ErrorBoundary>
+      <I18nProvider>
+        <AuthProvider>
+          <AppContent />
+        </AuthProvider>
+      </I18nProvider>
+    </ErrorBoundary>
   );
 }
 

@@ -1,0 +1,66 @@
+# ═══════════════════════════════════════════════════════════════════════════════
+# .dockerignore — Minimize Docker build context for faster builds
+# ═══════════════════════════════════════════════════════════════════════════════
+
+# ─── Dependencies (reinstalled in container) ──────────────────────────────────
+**/node_modules
+**/npm-debug.log*
+**/yarn-debug.log*
+**/yarn-error.log*
+**/pnpm-debug.log*
+
+# ─── Environment files (secrets injected via Cloud Run) ───────────────────────
+**/.env
+**/.env.local
+**/.env.production
+**/.env.test
+**/.env*.local
+
+# ─── Build artifacts ─────────────────────────────────────────────────────────
+client/dist
+client/dev-dist
+server/dist
+
+# ─── Git ──────────────────────────────────────────────────────────────────────
+.git
+.gitignore
+.gitattributes
+
+# ─── Test & Coverage ─────────────────────────────────────────────────────────
+**/coverage
+**/__tests__
+**/*.test.js
+**/*.test.jsx
+**/*.spec.js
+**/*.spec.jsx
+**/vitest.config.js
+server/tests
+
+# ─── Logs & Runtime ──────────────────────────────────────────────────────────
+**/logs
+server/uploads
+**/*.log
+
+# ─── Editor & IDE ────────────────────────────────────────────────────────────
+.vscode
+.idea
+**/*.suo
+**/*.ntvs*
+**/*.njsproj
+**/*.sln
+**/*.sw?
+
+# ─── OS files ────────────────────────────────────────────────────────────────
+**/.DS_Store
+**/Thumbs.db
+
+# ─── Docker (prevent recursive context) ──────────────────────────────────────
+**/Dockerfile
+**/.dockerignore
+docker-compose*.yml
+
+# ─── CI/CD & Docs ────────────────────────────────────────────────────────────
+.github
+*.md
+!README.md
+LICENSE

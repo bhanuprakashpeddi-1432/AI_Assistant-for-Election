@@ -12,7 +12,10 @@ export const securityHeaders = helmet({
       styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
       fontSrc: ["'self'", 'https://fonts.gstatic.com'],
       imgSrc: ["'self'", 'data:', 'blob:'],
-      connectSrc: ["'self'", process.env.FRONTEND_URL || 'http://localhost:5173'],
+      connectSrc: [
+        "'self'",
+        ...(process.env.NODE_ENV === 'production' ? [] : [process.env.FRONTEND_URL || 'http://localhost:5173']),
+      ],
       frameSrc: ["'none'"],
       objectSrc: ["'none'"],
       baseUri: ["'self'"],
@@ -43,7 +46,12 @@ export const corsOptions = {
       'http://localhost:4173', // Vite preview
     ];
 
-    // Allow requests with no origin (server-to-server, mobile apps, Postman)
+    // In production (Cloud Run), allow same-origin and the configured frontend URL
+    if (process.env.NODE_ENV === 'production' && process.env.CLOUD_RUN_URL) {
+      allowedOrigins.push(process.env.CLOUD_RUN_URL);
+    }
+
+    // Allow requests with no origin (same-origin, server-to-server, mobile apps, Postman)
     if (!origin || allowedOrigins.includes(origin)) {
       callback(null, true);
     } else {

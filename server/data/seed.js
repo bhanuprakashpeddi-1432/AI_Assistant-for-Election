@@ -1,11 +1,9 @@
+import '../src/config/env.js';
 import mongoose from 'mongoose';
-import dotenv from 'dotenv';
 import Election from '../src/models/Election.js';
 import Workflow from '../src/models/Workflow.js';
 import WorkflowStep from '../src/models/WorkflowStep.js';
 import User from '../src/models/User.js';
-
-dotenv.config();
 
 const seed = async () => {
   const uri = process.env.MONGODB_URI || 'mongodb://localhost:27017/election_assistant';
