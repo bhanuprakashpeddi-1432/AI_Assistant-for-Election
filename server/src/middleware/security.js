@@ -46,13 +46,20 @@ export const corsOptions = {
       'http://localhost:4173', // Vite preview
     ];
 
-    // In production (Cloud Run), allow same-origin and the configured frontend URL
-    if (process.env.NODE_ENV === 'production' && process.env.CLOUD_RUN_URL) {
-      allowedOrigins.push(process.env.CLOUD_RUN_URL);
+    // In production (Cloud Run), allow the configured URL and any *.run.app origin
+    if (process.env.NODE_ENV === 'production') {
+      if (process.env.CLOUD_RUN_URL) {
+        allowedOrigins.push(process.env.CLOUD_RUN_URL);
+      }
     }
 
     // Allow requests with no origin (same-origin, server-to-server, mobile apps, Postman)
-    if (!origin || allowedOrigins.includes(origin)) {
+    // Also allow any *.run.app origin in production (same-project Cloud Run services)
+    if (
+      !origin ||
+      allowedOrigins.includes(origin) ||
+      (process.env.NODE_ENV === 'production' && origin.endsWith('.run.app'))
+    ) {
       callback(null, true);
     } else {
       callback(new Error(`Origin ${origin} not allowed by CORS`));
