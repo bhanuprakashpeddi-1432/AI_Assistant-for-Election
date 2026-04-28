@@ -29,14 +29,14 @@ export const AuthProvider = ({ children }) => {
 
   const login = useCallback(async (email, password) => {
     const data = await api.login(email, password);
-    api.setToken(data.token);
+    api.setTokens(data.token, data.refreshToken);
     setUser(data.user);
     return data.user;
   }, []);
 
   const register = useCallback(async (body) => {
     const data = await api.register(body);
-    api.setToken(data.token);
+    api.setTokens(data.token, data.refreshToken);
     setUser(data.user);
     return data.user;
   }, []);

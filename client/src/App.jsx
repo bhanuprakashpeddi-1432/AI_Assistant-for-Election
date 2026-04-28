@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { AuthProvider, useAuth } from './contexts/AuthContext.jsx';
-import { I18nProvider } from './contexts/I18nContext.jsx';
+import { I18nProvider, useI18n } from './contexts/I18nContext.jsx';
 import NavigationBar from './components/NavigationBar';
 import UniversalStepper from './components/UniversalStepper';
 import ElectionDetails from './components/ElectionDetails';
@@ -10,12 +10,59 @@ import WorkflowView from './components/workflow/WorkflowView.jsx';
 import AdminDashboard from './components/admin/AdminDashboard.jsx';
 import api from './services/api.js';
 
+/* ─── Dynamic HTML lang attribute ──────────────────────────────────── */
+const DynamicLang = () => {
+  const { language } = useI18n();
+  useEffect(() => {
+    document.documentElement.lang = language;
+  }, [language]);
+  return null;
+};
+
+/* ─── Determine election stage from real data ──────────────────────── */
+const useElectionStage = () => {
+  const [stage, setStage] = useState('registration');
+
+  useEffect(() => {
+    api.getElections()
+      .then(data => {
+        const elections = data.elections || [];
+        if (elections.length === 0) return;
+
+        const now = new Date();
+        const election = elections[0]; // Use first active election
+
+        const regDeadline = new Date(election.registrationDeadline);
+        const earlyVoting = election.earlyVotingStart ? new Date(election.earlyVotingStart) : null;
+        const electionDay = new Date(election.electionDay);
+        const resultsDate = election.resultsDate ? new Date(election.resultsDate) : null;
+
+        if (now < regDeadline) {
+          setStage('registration');
+        } else if (earlyVoting && now < earlyVoting) {
+          setStage('nomination');
+        } else if (now < electionDay) {
+          setStage('campaigning');
+        } else if (resultsDate && now < resultsDate) {
+          setStage('polling');
+        } else {
+          setStage('counting');
+        }
+      })
+      .catch(() => {
+        // Default to registration if API fails
+      });
+  }, []);
+
+  return stage;
+};
+
 /* ─── View manager ─────────────────────────────────────────────────── */
 const AppContent = () => {
   const [view, setView] = useState('home');
   const [authMode, setAuthMode] = useState(null); // null | 'login' | 'register'
   const { isAuthenticated, isAdmin } = useAuth();
-  const currentStage = 'nomination';
+  const currentStage = useElectionStage();
 
   const goHome = () => setView('home');
 
@@ -24,6 +71,8 @@ const AppContent = () => {
       className="flex flex-col"
       style={{ minHeight: '100svh', background: 'var(--color-background)', fontFamily: 'var(--font-sans)' }}
     >
+      <DynamicLang />
+
       <NavigationBar
         currentView={view}
         onGoHome={goHome}
@@ -34,30 +83,32 @@ const AppContent = () => {
         onShowNotifications={() => isAuthenticated ? setView('notifications') : setAuthMode('login')}
       />
 
-      {view === 'home' && (
-        <>
-          <UniversalStepper currentStage={currentStage} />
+      <main id="main-content" role="main">
+        {view === 'home' && (
+          <>
+            <UniversalStepper currentStage={currentStage} />
 
-          {/* Decorative divider */}
-          <div style={{ height: 1, background: 'linear-gradient(90deg, transparent 15%, #ddd6c8 50%, transparent 85%)' }} />
+            {/* Decorative divider */}
+            <div aria-hidden="true" style={{ height: 1, background: 'linear-gradient(90deg, transparent 15%, #ddd6c8 50%, transparent 85%)' }} />
 
-          <ElectionDetails />
+            <ElectionDetails />
 
-          <ChatInterface />
-        </>
-      )}
+            <ChatInterface />
+          </>
+        )}
 
-      {view === 'workflows' && isAuthenticated && (
-        <WorkflowView onBack={goHome} />
-      )}
+        {view === 'workflows' && isAuthenticated && (
+          <WorkflowView onBack={goHome} />
+        )}
 
-      {view === 'admin' && isAdmin && (
-        <AdminDashboard onBack={goHome} />
-      )}
+        {view === 'admin' && isAdmin && (
+          <AdminDashboard onBack={goHome} />
+        )}
 
-      {view === 'notifications' && isAuthenticated && (
-        <NotificationsPanel onBack={goHome} />
-      )}
+        {view === 'notifications' && isAuthenticated && (
+          <NotificationsPanel onBack={goHome} />
+        )}
+      </main>
 
       {authMode && (
         <AuthForms
@@ -82,9 +133,10 @@ const NotificationsPanel = ({ onBack }) => {
   }, []);
 
   return (
-    <div style={{ padding: '24px 20px', maxWidth: 780, margin: '0 auto' }}>
+    <section aria-label="Notifications" style={{ padding: '24px 20px', maxWidth: 780, margin: '0 auto' }}>
       <button
         onClick={onBack}
+        aria-label="Go back to home"
         style={{
           background: 'none', border: 'none', color: 'var(--color-navy)',
           cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6,
@@ -95,23 +147,23 @@ const NotificationsPanel = ({ onBack }) => {
         ← Back
       </button>
 
-      <h2 style={{
+      <h1 style={{
         fontFamily: 'var(--font-serif)', fontSize: 22, fontWeight: 700,
         color: 'var(--color-navy)', marginBottom: 20,
       }}>
         Notifications
-      </h2>
+      </h1>
 
       {loading ? (
-        <p style={{ textAlign: 'center', color: 'var(--color-subtle)' }}>Loading...</p>
+        <p style={{ textAlign: 'center', color: 'var(--color-subtle)' }} role="status">Loading...</p>
       ) : notifications.length === 0 ? (
         <div className="card" style={{ padding: '40px 24px', textAlign: 'center', borderRadius: 12 }}>
           <p style={{ fontSize: 14, color: 'var(--color-subtle)' }}>No notifications yet.</p>
         </div>
       ) : (
-        <div style={{ display: 'grid', gap: 12 }}>
+        <div style={{ display: 'grid', gap: 12 }} role="feed" aria-label="Notification list">
           {notifications.map(n => (
-            <div
+            <article
               key={n._id}
               className="card"
               style={{
@@ -120,14 +172,14 @@ const NotificationsPanel = ({ onBack }) => {
                 opacity: n.isRead ? 0.7 : 1,
               }}
             >
-              <h4 style={{ fontSize: 14, fontWeight: 600, margin: 0, color: 'var(--color-navy)', fontFamily: 'var(--font-sans)' }}>{n.title}</h4>
+              <h2 style={{ fontSize: 14, fontWeight: 600, margin: 0, color: 'var(--color-navy)', fontFamily: 'var(--font-sans)' }}>{n.title}</h2>
               <p style={{ fontSize: 12, color: 'var(--color-muted-fg)', margin: '4px 0 0', fontFamily: 'var(--font-sans)' }}>{n.message}</p>
-              <p style={{ fontSize: 10, color: 'var(--color-subtle)', margin: '6px 0 0' }}>{new Date(n.createdAt).toLocaleString()}</p>
-            </div>
+              <time style={{ fontSize: 10, color: 'var(--color-subtle)', display: 'block', marginTop: 6 }} dateTime={n.createdAt}>{new Date(n.createdAt).toLocaleString()}</time>
+            </article>
           ))}
         </div>
       )}
-    </div>
+    </section>
   );
 };
 

@@ -1,6 +1,7 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import ChatSession from '../models/ChatSession.js';
 import Election from '../models/Election.js';
+import UserProgress from '../models/UserProgress.js';
 import { classifyIntent, detectLanguage } from './intentClassifier.js';
 import { getRedis } from '../config/redis.js';
 import logger from '../config/logger.js';
@@ -9,7 +10,7 @@ import { randomUUID as uuidv4 } from 'crypto';
 let genAI = null;
 const getGenAI = () => {
   if (!genAI) {
-    genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || 'dummy_key_if_not_set');
+    genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
   }
   return genAI;
 };
@@ -30,8 +31,19 @@ Rules:
  * Fetch all active election data from the database and format as context.
  */
 const getElectionDataContext = async () => {
+  // Try Redis cache first
+  const redis = getRedis();
+  if (redis) {
+    try {
+      const cached = await redis.get('election_context');
+      if (cached) return cached;
+    } catch { /* cache miss */ }
+  }
+
   try {
-    const elections = await Election.find({ isActive: true }).lean();
+    const elections = await Election.find({ isActive: true })
+      .select('name type state constituency status registrationDeadline earlyVotingStart electionDay resultsDate metadata')
+      .lean();
     if (!elections || elections.length === 0) return '';
 
     const electionInfo = elections.map(e => {
@@ -50,7 +62,14 @@ const getElectionDataContext = async () => {
       return parts.join('\n');
     }).join('\n\n');
 
-    return `[OFFICIAL ELECTION DATA — use this to answer questions about dates, deadlines, and schedules:\n${electionInfo}\n]\n\n`;
+    const context = `[OFFICIAL ELECTION DATA — use this to answer questions about dates, deadlines, and schedules:\n${electionInfo}\n]\n\n`;
+
+    // Cache for 10 minutes
+    if (redis) {
+      try { await redis.set('election_context', context, 'EX', 600); } catch { /* non-critical */ }
+    }
+
+    return context;
   } catch (err) {
     logger.warn('Failed to fetch election data for chat context:', err.message);
     return '';
@@ -58,18 +77,57 @@ const getElectionDataContext = async () => {
 };
 
 /**
+ * Build user-specific context (role, workflow progress, location).
+ */
+const getUserContext = async (user) => {
+  if (!user) return '';
+
+  const parts = [`[User Context:`];
+  parts.push(`  Name: ${user.name}`);
+  parts.push(`  Role: ${user.role}`);
+  if (user.state) parts.push(`  State: ${user.state}`);
+  if (user.constituency) parts.push(`  Constituency: ${user.constituency}`);
+  if (user.preferredLanguage) parts.push(`  Preferred Language: ${user.preferredLanguage}`);
+
+  // Get workflow progress
+  try {
+    const progress = await UserProgress.find({ userId: user._id })
+      .populate('workflowId', 'name type')
+      .populate('currentStepId', 'title order')
+      .limit(5)
+      .lean();
+
+    if (progress.length > 0) {
+      parts.push(`  Active Workflows:`);
+      for (const p of progress) {
+        const wfName = p.workflowId?.name || 'Unknown';
+        const stepTitle = p.currentStepId?.title || 'N/A';
+        parts.push(`    - ${wfName}: ${p.status} (current step: ${stepTitle})`);
+      }
+    }
+  } catch { /* non-critical */ }
+
+  parts.push(`]`);
+  return parts.join('\n') + '\n\n';
+};
+
+/**
  * Get or create a chat session for context memory.
+ * Uses findOneAndUpdate for atomic upsert to prevent race conditions.
  */
 const getOrCreateSession = async (sessionId, userId) => {
-  let session = await ChatSession.findOne({ sessionId, isActive: true });
-  if (!session) {
-    session = await ChatSession.create({
-      sessionId,
-      userId: userId || undefined,
-      messages: [],
-      context: {},
-    });
-  }
+  const session = await ChatSession.findOneAndUpdate(
+    { sessionId, isActive: true },
+    {
+      $setOnInsert: {
+        sessionId,
+        userId: userId || undefined,
+        messages: [],
+        context: {},
+      },
+    },
+    { upsert: true, new: true }
+  );
   return session;
 };
 
@@ -83,6 +141,32 @@ const buildContextWindow = (session) => {
   return recentMessages
     .map(m => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.text}`)
     .join('\n');
+};
+
+/**
+ * Summarize long conversations to keep context manageable.
+ */
+const summarizeConversation = async (messages) => {
+  if (messages.length < 20) return null;
+
+  try {
+    const model = getGenAI().getGenerativeModel({
+      model: 'gemini-2.5-flash',
+      generationConfig: { maxOutputTokens: 200 },
+    });
+
+    const conversation = messages
+      .slice(0, -10)
+      .map(m => `${m.role}: ${m.text}`)
+      .join('\n');
+
+    const result = await model.generateContent(
+      `Summarize this election-related conversation in 2-3 sentences for context:\n${conversation}`
+    );
+    return result.response.text();
+  } catch {
+    return null;
+  }
 };
 
 /**
@@ -108,9 +192,9 @@ const checkCache = async (query) => {
 /**
  * Cache FAQ responses in Redis (5 minute TTL).
  */
-const cacheResponse = async (query, response, intent) => {
+const cacheResponse = async (query, response, category) => {
   const redis = getRedis();
-  if (!redis || intent !== 'faq') return;
+  if (!redis || category !== 'faq') return;
 
   try {
     const cacheKey = `chat:${query.toLowerCase().trim().slice(0, 100)}`;
@@ -121,68 +205,81 @@ const cacheResponse = async (query, response, intent) => {
 };
 
 /**
- * Process a chat message with intent routing and context memory.
+ * Process a chat message with AI-powered intent routing and context memory.
  */
-export const processChat = async ({ query, sessionId, userId, misinformationContext }) => {
+export const processChat = async ({ query, sessionId, userId, user, misinformationContext }) => {
   // Generate session ID if not provided
   const sid = sessionId || uuidv4();
 
-  // 1. Classify intent
-  const { intent, subIntent, confidence } = classifyIntent(query);
-  const language = detectLanguage(query);
+  // 1. Classify intent with Gemini AI
+  const classification = await classifyIntent(query);
+  const { intent, category, confidence, language } = classification;
 
-  logger.info(`Chat: intent=${intent}/${subIntent}, lang=${language}, session=${sid}`);
+  logger.info(`Chat: intent=${intent}, category=${category}, confidence=${confidence}, lang=${language}, session=${sid}`);
 
   // 2. Check cache for FAQ
-  if (intent === 'faq') {
+  if (category === 'faq' && confidence > 0.7) {
     const cached = await checkCache(query);
     if (cached) {
       return { ...cached, sessionId: sid, fromCache: true };
     }
   }
 
-  // 3. Get/create session for context memory
+  // 3. Get/create session for context memory (atomic operation)
   let session;
   try {
     session = await getOrCreateSession(sid, userId);
 
     // Add user message to session
-    session.messages.push({ role: 'user', text: query, intent: subIntent, language });
+    session.messages.push({ role: 'user', text: query, intent, language });
     session.context.detectedLanguage = language;
-    session.context.lastIntent = subIntent;
+    session.context.lastIntent = intent;
   } catch {
     // DB might not be connected — proceed without session
     session = { messages: [], context: {} };
   }
 
-  // 4. Build prompt with context
+  // 4. Build prompt with comprehensive context
   const conversationContext = buildContextWindow(session);
   const contextPrefix = misinformationContext || '';
-
-  // Fetch election data from database
   const electionDataContext = await getElectionDataContext();
+  const userContext = await getUserContext(user);
+
+  // Summarize long conversations
+  let summary = '';
+  if (session.messages && session.messages.length > 20) {
+    const summaryText = await summarizeConversation(session.messages);
+    if (summaryText) {
+      summary = `[Previous conversation summary: ${summaryText}]\n\n`;
+    }
+  }
 
   let enhancedPrompt = '';
 
   // Inject election data first so the AI always has access
-  if (electionDataContext) {
-    enhancedPrompt += electionDataContext;
-  }
-
-  if (conversationContext) {
-    enhancedPrompt += `[Previous conversation context:\n${conversationContext}]\n\n`;
-  }
-  if (contextPrefix) {
-    enhancedPrompt += contextPrefix;
-  }
+  if (electionDataContext) enhancedPrompt += electionDataContext;
+  if (userContext) enhancedPrompt += userContext;
+  if (summary) enhancedPrompt += summary;
+  if (conversationContext) enhancedPrompt += `[Recent conversation:\n${conversationContext}]\n\n`;
+  if (contextPrefix) enhancedPrompt += contextPrefix;
 
   // Add intent-specific guidance
-  if (intent === 'workflow') {
-    enhancedPrompt += `[The user appears to be asking about a ${subIntent.replace(/_/g, ' ')} process. Provide clear step-by-step guidance.]\n\n`;
-  } else if (intent === 'eligibility') {
-    enhancedPrompt += `[The user is asking about eligibility criteria. Provide official criteria from the Election Commission.]\n\n`;
-  } else if (intent === 'location') {
-    enhancedPrompt += `[The user is asking about polling locations. If you have location context, use it. Otherwise, guide them to check the official EC portal.]\n\n`;
+  const intentGuidance = {
+    voter_registration: '[The user is asking about voter registration. Provide clear step-by-step guidance for registering as a voter in India.]\n\n',
+    candidate_nomination: '[The user is asking about candidate nomination. Provide official process and requirements.]\n\n',
+    eligibility: '[The user is asking about eligibility. Provide official criteria from the Election Commission of India.]\n\n',
+    polling_booth: '[The user is asking about polling locations. Guide them to check the official EC portal or use the app\'s booth finder.]\n\n',
+    grievance: '[The user has a grievance or complaint. Guide them on how to file a formal complaint with the EC.]\n\n',
+    documents: '[The user is asking about required documents. List all accepted identity documents for voting.]\n\n',
+  };
+
+  if (intentGuidance[intent]) {
+    enhancedPrompt += intentGuidance[intent];
+  }
+
+  // Add confidence warning for low-confidence classifications
+  if (confidence < 0.6) {
+    enhancedPrompt += '[Note: The user\'s intent is unclear. Provide a helpful general response and ask for clarification if needed.]\n\n';
   }
 
   enhancedPrompt += `User Query: ${query}`;
@@ -199,7 +296,7 @@ export const processChat = async ({ query, sessionId, userId, misinformationCont
   // 6. Store bot response in session
   try {
     if (session._id) {
-      session.messages.push({ role: 'bot', text: responseText, intent: subIntent, language });
+      session.messages.push({ role: 'bot', text: responseText, intent, language });
       await session.save();
     }
   } catch {
@@ -210,12 +307,13 @@ export const processChat = async ({ query, sessionId, userId, misinformationCont
   const responseObj = {
     response: responseText,
     intent,
-    subIntent,
+    category,
+    confidence,
     language,
     sessionId: sid,
   };
 
-  await cacheResponse(query, responseObj, intent);
+  await cacheResponse(query, responseObj, category);
 
   return responseObj;
 };
@@ -227,6 +325,7 @@ export const getChatHistory = async (userId, limit = 50) => {
   const sessions = await ChatSession.find({ userId, isActive: true })
     .sort({ updatedAt: -1 })
     .limit(5)
+    .select('sessionId messages updatedAt')
     .lean();
 
   return sessions.flatMap(s =>

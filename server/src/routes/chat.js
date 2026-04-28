@@ -7,16 +7,23 @@ import logger from '../config/logger.js';
 
 const router = Router();
 
-// POST /api/chat — enhanced with intent routing + context
+// POST /api/chat — enhanced with AI intent routing + user context
 router.post('/', chatLimiter, optionalAuth, misinformationShield, async (req, res, next) => {
   try {
     const { query, sessionId } = req.body;
-    if (!query) return res.status(400).json({ error: 'Query is required.' });
+    if (!query || typeof query !== 'string') {
+      return res.status(400).json({ error: 'Query is required.' });
+    }
+
+    if (query.length > 2000) {
+      return res.status(400).json({ error: 'Query is too long. Maximum 2000 characters.' });
+    }
 
     const result = await processChat({
       query,
       sessionId,
       userId: req.userId,
+      user: req.user,          // Pass full user for context injection
       misinformationContext: req.misinformationContext,
     });
 

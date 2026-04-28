@@ -1,23 +1,37 @@
-import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
 import logger from '../config/logger.js';
-
-const JWT_SECRET = () => process.env.JWT_SECRET || 'fallback_dev_secret';
-const JWT_EXPIRES = () => process.env.JWT_EXPIRES_IN || '7d';
+import { generateTokenPair } from '../middleware/auth.js';
 
 /**
- * Generate a signed JWT for a user.
+ * Password strength validation.
+ * Requires: 8+ chars, uppercase, lowercase, number, special character.
  */
-const generateToken = (userId, role) => {
-  return jwt.sign({ userId, role }, JWT_SECRET(), { expiresIn: JWT_EXPIRES() });
+export const validatePasswordStrength = (password) => {
+  const errors = [];
+  if (password.length < 8) errors.push('Password must be at least 8 characters.');
+  if (!/[A-Z]/.test(password)) errors.push('Password must contain at least one uppercase letter.');
+  if (!/[a-z]/.test(password)) errors.push('Password must contain at least one lowercase letter.');
+  if (!/[0-9]/.test(password)) errors.push('Password must contain at least one number.');
+  if (!/[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?]/.test(password)) {
+    errors.push('Password must contain at least one special character.');
+  }
+  return errors;
 };
 
 /**
  * Register a new user.
  */
 export const registerUser = async ({ name, email, password, role, phone, state, constituency, preferredLanguage }) => {
+  // Validate password strength
+  const passwordErrors = validatePasswordStrength(password);
+  if (passwordErrors.length > 0) {
+    const error = new Error(passwordErrors.join(' '));
+    error.status = 400;
+    throw error;
+  }
+
   // Check duplicate
-  const existing = await User.findOne({ email });
+  const existing = await User.findOne({ email: email.toLowerCase().trim() });
   if (existing) {
     const error = new Error('An account with this email already exists.');
     error.status = 409;
@@ -36,20 +50,26 @@ export const registerUser = async ({ name, email, password, role, phone, state, 
     preferredLanguage,
   });
 
-  const token = generateToken(user._id, user.role);
+  const { accessToken, refreshToken } = generateTokenPair(user._id, user.role);
   logger.info(`New user registered: ${email} (${user.role})`);
 
-  return { user, token };
+  return { user, accessToken, refreshToken };
 };
 
 /**
  * Login with email/password.
  */
 export const loginUser = async (email, password) => {
-  const user = await User.findOne({ email }).select('+passwordHash');
+  const user = await User.findOne({ email: email.toLowerCase().trim() }).select('+passwordHash');
   if (!user) {
     const error = new Error('Invalid email or password.');
     error.status = 401;
+    throw error;
+  }
+
+  if (!user.isActive) {
+    const error = new Error('Account is disabled. Contact support.');
+    error.status = 403;
     throw error;
   }
 
@@ -64,10 +84,10 @@ export const loginUser = async (email, password) => {
   user.lastLogin = new Date();
   await user.save();
 
-  const token = generateToken(user._id, user.role);
+  const { accessToken, refreshToken } = generateTokenPair(user._id, user.role);
   logger.info(`User logged in: ${email}`);
 
-  return { user, token };
+  return { user, accessToken, refreshToken };
 };
 
 /**

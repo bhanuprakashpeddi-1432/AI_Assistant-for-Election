@@ -16,8 +16,9 @@ export default defineConfig({
       manifest: {
         name: 'Election Assistant',
         short_name: 'ElectionApp',
-        description: 'Election Assistant Progressive Web App',
-        theme_color: '#ffffff',
+        description: 'AI-powered Election Assistant for Indian elections',
+        theme_color: '#1a2b3c',
+        background_color: '#fcfcfc',
         icons: [
           {
             src: '/pwa-192x192.png',
@@ -33,4 +34,11 @@ export default defineConfig({
       }
     })
   ],
+  test: {
+    globals: true,
+    environment: 'jsdom',
+    setupFiles: ['./src/test/setup.js'],
+    include: ['src/**/*.test.{js,jsx}'],
+    css: false,
+  },
 })
