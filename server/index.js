@@ -1,3 +1,12 @@
+/**
+ * @fileoverview Express server entry point for the Election Assistant.
+ *
+ * Configures middleware (security, CORS, rate-limiting, input sanitisation),
+ * mounts API routes, serves the React SPA in production, and integrates
+ * Google Cloud Logging for structured observability on Cloud Run.
+ *
+ * @module index
+ */
 import './src/config/env.js';
 import express from 'express';
 import cors from 'cors';
@@ -8,6 +17,7 @@ import { securityHeaders, corsOptions, csrfProtection } from './src/middleware/s
 import connectDB from './src/config/db.js';
 import connectRedis from './src/config/redis.js';
 import logger from './src/config/logger.js';
+import cloudLog from './src/config/cloudLogging.js';
 import errorHandler from './src/middleware/errorHandler.js';
 import { generalLimiter } from './src/middleware/rateLimiter.js';
 import inputSanitizer from './src/middleware/inputSanitizer.js';
@@ -27,6 +37,7 @@ const PORT = process.env.PORT || 5000;
 
 // Trust the first proxy (Google Cloud Run) so rate-limiter gets the correct IP
 app.set('trust proxy', 1);
+app.disable('x-powered-by'); // Security enhancement
 
 // ─── Global Security Middleware ───────────────────────────────────────
 app.use(securityHeaders);                    // Helmet + CSP
@@ -36,8 +47,12 @@ app.use(inputSanitizer);                     // XSS/injection prevention
 app.use(csrfProtection);                     // CSRF protection
 app.use(generalLimiter);                     // Rate limiting
 
-// Request logging (never log sensitive data)
+// Request logging with Cloud Logging integration
 app.use((req, res, next) => {
+  const start = Date.now();
+  res.on('finish', () => {
+    cloudLog.httpRequest(req, res, Date.now() - start);
+  });
   logger.debug(`${req.method} ${req.originalUrl}`, { ip: req.ip });
   next();
 });
@@ -117,6 +132,9 @@ const startServer = async () => {
 
   // Connect to Redis (optional — app works without it)
   connectRedis();
+
+  // Initialise Firebase Admin SDK (for server-side Google Services)
+  await import('./src/config/firebaseAdmin.js');
 
   app.listen(PORT, () => {
     logger.info(`Server running on http://localhost:${PORT} [${process.env.NODE_ENV || 'development'}]`);

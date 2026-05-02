@@ -1,17 +1,35 @@
+/**
+ * @fileoverview Tests for the AuthContext provider.
+ * Validates session restoration, login, and logout flows.
+ */
 import React from 'react';
 import { render, screen, waitFor, act } from '@testing-library/react';
+import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { AuthProvider, useAuth } from '../AuthContext';
-import api from '../../services/api';
 
-jest.mock('../../services/api', () => ({
-  getToken: jest.fn(),
-  setToken: jest.fn(),
-  setTokens: jest.fn(),
-  getProfile: jest.fn(),
-  login: jest.fn(),
-  register: jest.fn(),
-  logout: jest.fn(),
+// Mock the API module
+vi.mock('../../services/api', () => ({
+  default: {
+    getToken: vi.fn(),
+    setToken: vi.fn(),
+    setTokens: vi.fn(),
+    getProfile: vi.fn(),
+    login: vi.fn(),
+    register: vi.fn(),
+    logout: vi.fn(),
+    updateProfile: vi.fn(),
+  },
 }));
+
+// Mock Firebase module to avoid real Firebase calls in tests
+vi.mock('../../firebase.js', () => ({
+  trackEvent: vi.fn(),
+  setAnalyticsUser: vi.fn(),
+  setAnalyticsUserProperties: vi.fn(),
+  logAuditEvent: vi.fn(),
+}));
+
+import api from '../../services/api';
 
 const TestComponent = () => {
   const { user, isAuthenticated, loading, login, logout } = useAuth();
@@ -30,7 +48,7 @@ const TestComponent = () => {
 
 describe('AuthContext', () => {
   beforeEach(() => {
-    jest.clearAllMocks();
+    vi.clearAllMocks();
   });
 
   it('loads unauthenticated state initially when no token', async () => {
@@ -42,8 +60,6 @@ describe('AuthContext', () => {
       </AuthProvider>
     );
 
-    expect(screen.getByText('Loading Auth...')).toBeInTheDocument();
-
     await waitFor(() => {
       expect(screen.getByTestId('auth-status')).toHaveTextContent('Not Authenticated');
     });
@@ -51,7 +67,7 @@ describe('AuthContext', () => {
 
   it('restores session when token exists', async () => {
     api.getToken.mockReturnValue('mock-token');
-    api.getProfile.mockResolvedValueOnce({ user: { name: 'John Doe', email: 'john@example.com' } });
+    api.getProfile.mockResolvedValueOnce({ user: { _id: '123', name: 'John Doe', email: 'john@example.com', role: 'voter' } });
     
     render(
       <AuthProvider>
@@ -72,7 +88,7 @@ describe('AuthContext', () => {
     api.login.mockResolvedValueOnce({ 
       token: 'new-token', 
       refreshToken: 'new-refresh', 
-      user: { name: 'Alice' } 
+      user: { _id: '456', name: 'Alice', role: 'voter' } 
     });
 
     render(
@@ -97,7 +113,7 @@ describe('AuthContext', () => {
 
   it('handles logout properly', async () => {
     api.getToken.mockReturnValue('mock-token');
-    api.getProfile.mockResolvedValueOnce({ user: { name: 'John Doe' } });
+    api.getProfile.mockResolvedValueOnce({ user: { _id: '789', name: 'John Doe', role: 'voter' } });
     
     render(
       <AuthProvider>

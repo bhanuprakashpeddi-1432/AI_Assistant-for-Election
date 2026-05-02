@@ -1,7 +1,17 @@
+/**
+ * @fileoverview AI-powered Chat Interface component.
+ *
+ * Provides a conversational UI with voice input/output, toast notifications,
+ * message history, and typing indicators. Tracks all chat interactions via
+ * Firebase Analytics for usage insights.
+ *
+ * @module components/ChatInterface
+ */
 import React, { useState, useEffect, useRef } from 'react';
 import { Send, Mic, Volume2, AlertCircle, Info, X, Bot, UserCircle } from 'lucide-react';
 import api from '../services/api.js';
 import { useI18n } from '../contexts/I18nContext.jsx';
+import { trackEvent } from '../firebase.js';
 
 /* ─── Toast Notification ─────────────────────────────────────────────── */
 const Toast = ({ message, type = 'error', onDismiss }) => {
@@ -197,12 +207,18 @@ const ChatInterface = () => {
     recognitionRef.current = recognition;
   }, []);
 
+  /** Toggle the browser speech recognition microphone on/off. */
   const toggleListening = () => {
     if (!recognitionRef.current) {
       setToast({ message: 'Voice input is not supported in this browser.', type: 'info' });
       return;
     }
-    isListening ? recognitionRef.current.stop() : recognitionRef.current.start();
+    if (isListening) {
+      recognitionRef.current.stop();
+    } else {
+      recognitionRef.current.start();
+      trackEvent('voice_input_started');
+    }
   };
 
   const speakResponse = (text, msgId) => {
@@ -215,6 +231,10 @@ const ChatInterface = () => {
     window.speechSynthesis.speak(utterance);
   };
 
+  /**
+   * Send a message to the AI chat backend and display the response.
+   * @param {string} text - The user's message text.
+   */
   const sendMessage = async (text) => {
     if (!text.trim()) return;
     const trimmed = text.trim();
@@ -222,14 +242,30 @@ const ChatInterface = () => {
     setInput('');
     setIsTyping(true);
 
+    // Track the chat message event in Firebase Analytics
+    trackEvent('chat_message_sent', { length: trimmed.length });
+
     try {
       const data = await api.sendChat(trimmed, sessionIdRef.current);
-      if (data.sessionId) sessionIdRef.current = data.sessionId;
+      if (data.sessionId) {
+        if (!sessionIdRef.current) {
+          trackEvent('chat_session_started', { sessionId: data.sessionId });
+        }
+        sessionIdRef.current = data.sessionId;
+      }
       const botText = data.response || 'I could not retrieve a response at this time.';
       const botId   = Date.now() + 1;
       setMessages(prev => [...prev, { id: botId, text: botText, sender: 'bot' }]);
+
+      // Track successful AI response
+      trackEvent('chat_response_received', {
+        intent: data.intent || 'unknown',
+        confidence: data.confidence || 0,
+      });
+
       speakResponse(botText, botId);
     } catch {
+      trackEvent('chat_error');
       setMessages(prev => [...prev, {
         id: Date.now() + 1,
         text: 'Unable to connect to the election server. Please verify your connection and try again.',

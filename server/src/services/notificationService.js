@@ -1,8 +1,18 @@
+/**
+ * @fileoverview Notification service.
+ *
+ * Handles creation, retrieval, and status management of user notifications.
+ * Supports pagination, read/unread filtering, and batch operations.
+ *
+ * @module services/notificationService
+ */
 import Notification from '../models/Notification.js';
 import logger from '../config/logger.js';
 
 /**
  * Create a notification for a user.
+ * @param {{ userId: string, type: string, title: string, message: string, scheduledFor?: Date, metadata?: Object }} params
+ * @returns {Promise<Object>} The created notification document.
  */
 export const createNotification = async ({ userId, type, title, message, scheduledFor, metadata }) => {
   const notification = await Notification.create({

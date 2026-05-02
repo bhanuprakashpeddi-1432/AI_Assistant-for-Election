@@ -1,15 +1,27 @@
+/**
+ * @fileoverview Root application component.
+ *
+ * Manages top-level view routing, election-stage detection, and provider
+ * hierarchy (ErrorBoundary → I18n → Auth). Integrates Firebase Analytics
+ * for page-view tracking and includes the Firestore-backed FeedbackWidget.
+ *
+ * @module App
+ */
 import React, { useState, useEffect } from 'react';
 import { AuthProvider, useAuth } from './contexts/AuthContext.jsx';
 import { I18nProvider, useI18n } from './contexts/I18nContext.jsx';
 import NavigationBar from './components/NavigationBar';
 import UniversalStepper from './components/UniversalStepper';
 import ElectionDetails from './components/ElectionDetails';
+import GoogleMapsBoothFinder from './components/GoogleMapsBoothFinder.jsx';
 import ChatInterface from './components/ChatInterface';
 import AuthForms from './components/auth/AuthForms.jsx';
 import WorkflowView from './components/workflow/WorkflowView.jsx';
 import AdminDashboard from './components/admin/AdminDashboard.jsx';
 import ErrorBoundary from './components/ErrorBoundary.jsx';
+import FeedbackWidget from './components/FeedbackWidget.jsx';
 import api from './services/api.js';
+import { trackEvent } from './firebase.js';
 
 /* ─── Dynamic HTML lang attribute ──────────────────────────────────── */
 const DynamicLang = () => {
@@ -65,7 +77,13 @@ const AppContent = () => {
   const { isAuthenticated, isAdmin } = useAuth();
   const currentStage = useElectionStage();
 
-  const goHome = () => setView('home');
+  /** Navigate to a view and log it in Firebase Analytics. */
+  const navigateTo = (targetView) => {
+    setView(targetView);
+    trackEvent('page_view', { page: targetView });
+  };
+
+  const goHome = () => navigateTo('home');
 
   return (
     <div
@@ -79,9 +97,9 @@ const AppContent = () => {
         onGoHome={goHome}
         onShowAuth={() => setAuthMode('login')}
         onShowRegister={() => setAuthMode('register')}
-        onShowWorkflows={() => isAuthenticated ? setView('workflows') : setAuthMode('login')}
-        onShowAdmin={() => isAdmin ? setView('admin') : null}
-        onShowNotifications={() => isAuthenticated ? setView('notifications') : setAuthMode('login')}
+        onShowWorkflows={() => isAuthenticated ? navigateTo('workflows') : setAuthMode('login')}
+        onShowAdmin={() => isAdmin ? navigateTo('admin') : null}
+        onShowNotifications={() => isAuthenticated ? navigateTo('notifications') : setAuthMode('login')}
       />
 
       <main id="main-content" role="main">
@@ -93,6 +111,8 @@ const AppContent = () => {
             <div aria-hidden="true" style={{ height: 1, background: 'linear-gradient(90deg, transparent 15%, #ddd6c8 50%, transparent 85%)' }} />
 
             <ElectionDetails />
+            
+            <GoogleMapsBoothFinder />
 
             <ChatInterface />
           </>
@@ -117,6 +137,9 @@ const AppContent = () => {
           onClose={() => setAuthMode(null)}
         />
       )}
+
+      {/* Firebase-backed feedback widget */}
+      <FeedbackWidget />
     </div>
   );
 };
